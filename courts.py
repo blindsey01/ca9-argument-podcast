@@ -27,7 +27,7 @@ from lxml import html as lhtml
 
 USER_AGENT = "ca9-argument-podcast/1.0 (+personal podcast feed)"
 YOUTUBE_BASE = "https://www.youtube.com/watch?v="
-DATE_FORMATS = ("%Y-%m-%d", "%m/%d/%Y", "%m-%d-%Y", "%m/%d/%y", "%A, %B %d, %Y", "%B %d, %Y",
+DATE_FORMATS = ("%Y-%m-%d", "%m/%d/%Y", "%m-%d-%Y", "%m/%d/%y", "%m-%d-%y", "%A, %B %d, %Y", "%B %d, %Y",
                 "%b %d, %Y")
 MAX_PAGES = 60
 
@@ -55,13 +55,14 @@ def text(el):
 
 
 def iso_date(s):
+    """YYYY-MM-DD, or "" if unreadable (build_feed.py reports and skips those)."""
     s = clean(s)
     for f in DATE_FORMATS:
         try:
             return datetime.strptime(s, f).strftime("%Y-%m-%d")
         except ValueError:
             pass
-    raise ValueError(f"unrecognized date {s!r}")
+    return ""
 
 
 def audio_url(base, href):
@@ -341,7 +342,7 @@ def ca10(cutoff, today):
     query = {"field_oa_hearing_date_value[min][date]": f"{start.month}/{start.day}/{start.year}",
              "field_oa_hearing_date_value[max][date]": f"{end.month}/{end.day}/{end.year}"}
     return paged(lambda n: parse_ca10(
-        get(f"{base}?{urllib.parse.urlencode({**query, 'page': n})}"), base))
+        get(f"{base}?{urllib.parse.urlencode({**query, 'page': n})}"), base), delay=10)
 
 
 def parse_ca10(data, base):
@@ -410,10 +411,10 @@ def parse_cafc(data):
         # name ends in the argument date: 25-1337_06092026.mp3
         docket, _, name = clean(html.unescape(it.findtext("title") or "")).partition(":")
         body = f"{it.findtext(ns) or ''} {it.findtext('description') or ''}"
-        m = re.search(r"""https?://[^\s"'<>]+?_(\d{8})[^\s"'<>/]*?\.mp3""", body, re.I)
+        m = re.search(r"""href=["']([^"']+?_(\d{8})[^"'/]*?\.mp3)["']""", body, re.I)
         if m and name:
-            out.append(episode(audio_url("", m[0]), name, docket,
-                               datetime.strptime(m[1], "%m%d%Y").strftime("%Y-%m-%d")))
+            out.append(episode(audio_url("https://www.cafc.uscourts.gov", m[1]), name, docket,
+                               datetime.strptime(m[2], "%m%d%Y").strftime("%Y-%m-%d")))
     return out
 
 
@@ -421,11 +422,11 @@ def iso_to_date(s):
     return datetime.strptime(s, "%Y-%m-%d").date()
 
 
-def paged(get_page, done=lambda eps: False):
+def paged(get_page, done=lambda eps: False, delay=0.5):
     out, seen = [], set()
     for n in range(MAX_PAGES):
         if n:
-            time.sleep(0.5)
+            time.sleep(delay)
         eps = get_page(n)
         new = [e for e in eps if e["url"] not in seen]
         if not new:  # past the end; some sites repeat the last page
@@ -452,6 +453,7 @@ class Court:
     # recordings; those are added to the saved list.
     complete: bool = True
     date_label: str = "Argued"
+    delay: float = 0.2        # seconds between requests; 10 where the site's robots.txt asks for it
     folder: str = ""          # where the feed lives on the site
 
     @property
@@ -468,7 +470,7 @@ ET, CT, MT, PT = "America/New_York", "America/Chicago", "America/Denver", "Ameri
 
 COURTS = [
     _court("ca1", "First Circuit", ET, "#1d3557", "https://www.ca1.uscourts.gov/oralargsrss",
-           complete=False),
+           complete=False, delay=10),
     _court("ca2", "Second Circuit", ET, "#4a1942", "https://ww3.ca2.uscourts.gov/oral_arguments.html"),
     _court("ca3", "Third Circuit", ET, "#5a2a1b", "https://www2.ca3.uscourts.gov/OralArgContents30.html",
            date_label="Posted"),
@@ -478,7 +480,7 @@ COURTS = [
            "https://www.ca5.uscourts.gov/oral-argument-information/oral-argument-recordings",
            complete=False),
     _court("ca6", "Sixth Circuit", ET, "#2f3e6b",
-           "https://www.opn.ca6.uscourts.gov/internet/court_audio/aud1.php"),
+           "https://www.opn.ca6.uscourts.gov/internet/court_audio/aud1.php", delay=10),
     _court("ca7", "Seventh Circuit", CT, "#3b3b3b",
            "https://media.ca7.uscourts.gov/oralArguments/oar.jsp", complete=False),
     _court("ca8", "Eighth Circuit", CT, "#5b4a12", "https://www.ca8.uscourts.gov/node/170",
@@ -486,7 +488,7 @@ COURTS = [
     # The first feed this site had, so it stays at the site root: subscribers use that URL.
     _court("ca9", "Ninth Circuit", PT, "#1f3b2d", "https://www.ca9.uscourts.gov/cases/streams-videos/", folder=""),
     _court("ca10", "Tenth Circuit", MT, "#6a3d14",
-           "https://www.ca10.uscourts.gov/oralargument/search-results"),
+           "https://www.ca10.uscourts.gov/oralargument/search-results", delay=10),
     _court("ca11", "Eleventh Circuit", ET, "#0f4c3a",
            "https://www.ca11.uscourts.gov/oral-argument-recordings"),
     _court("cadc", "D.C. Circuit", ET, "#24243e", "https://media.cadc.uscourts.gov/recordings"),

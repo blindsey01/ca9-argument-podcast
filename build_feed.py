@@ -16,6 +16,8 @@ import html
 import json
 import os
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -31,7 +33,7 @@ EPISODES_DIR = ROOT / "data" / "episodes"
 BASE_URL = os.environ.get("FEED_BASE_URL", "https://example.github.io/podcast").rstrip("/")
 DAYS = int(os.environ.get("FEED_DAYS", "90"))          # how far back the feeds reach
 MAX_ITEMS = int(os.environ.get("FEED_MAX_ITEMS", "600"))  # per feed
-MAX_HEAD_REQUESTS = int(os.environ.get("FEED_MAX_HEAD", "3000"))
+SIZE_SECONDS = int(os.environ.get("FEED_SIZE_SECONDS", "240"))  # per run, for size lookups
 STALE_DAYS = 3        # report a court once it has been unreadable this long
 QUIET_DAYS = 14       # an empty listing is suspicious if the court sat this recently
 
@@ -55,6 +57,10 @@ def update_court(court, today):
     old = {e["url"]: e for e in saved["episodes"]}
     try:
         found = court.fetch(cutoff, today.isoformat())
+        undated = [e for e in found if not e["date"]]
+        if undated:
+            warn(f"{court.id}: skipped {len(undated)} recordings without a readable date")
+            found = [e for e in found if e["date"]]
         recent = (today - timedelta(days=QUIET_DAYS)).isoformat()
         if not found and (court.complete or any(e["date"] >= recent for e in old.values())):
             raise ValueError("the listing had no recordings; has the page changed?")
@@ -88,31 +94,39 @@ def published(court, e):
     return day
 
 
+def look_up_sizes(court, urls):
+    """Byte sizes of the given MP3s, as many as fit in SIZE_SECONDS at the court's pace."""
+    found, failures, deadline = {}, 0, time.monotonic() + SIZE_SECONDS
+    for url in urls:
+        # Whatever is left out is looked up on the next run.
+        if failures >= 5 or time.monotonic() > deadline:
+            break
+        try:
+            with fetch(url, method="HEAD", timeout=30) as resp:
+                length = int(resp.headers.get("Content-Length") or 0)
+            if length > 0:
+                found[url] = length
+            failures = 0
+        except Exception as e:
+            failures += 1
+            print(f"HEAD failed {url}: {e}", file=sys.stderr)
+        time.sleep(court.delay)
+    return found
+
+
 def fill_sizes(by_court):
     """Look up each MP3's byte size once (podcast apps like a real length) and cache it."""
     sizes = json.loads(SIZES_FILE.read_text()) if SIZES_FILE.exists() else {}
-    budget = MAX_HEAD_REQUESTS
-    for court, eps in by_court:
-        failures = 0
-        for e in eps:
-            url = e["url"]
-            # Give up on a court for this run after a few failures in a row.
-            if url in sizes or budget <= 0 or failures >= 5:
-                continue
-            budget -= 1
-            try:
-                with fetch(url, method="HEAD", timeout=30) as resp:
-                    length = int(resp.headers.get("Content-Length") or 0)
-                if length > 0:
-                    sizes[url] = length
-                failures = 0
-            except Exception as err:  # leave uncached; retried on the next run
-                failures += 1
-                print(f"HEAD failed {url}: {err}", file=sys.stderr)
-        known = sum(e["url"] in sizes for e in eps)
-        print(f"{court.id}: {len(eps)} episodes, {known} with a known size", file=sys.stderr)
     keep = {e["url"] for _, eps in by_court for e in eps}
     sizes = {k: v for k, v in sizes.items() if k in keep}
+    # Courts in parallel, one request at a time to each.
+    with ThreadPoolExecutor(len(by_court)) as pool:
+        for found in pool.map(lambda c: look_up_sizes(
+                c[0], [e["url"] for e in c[1] if e["url"] not in sizes]), by_court):
+            sizes = {**sizes, **found}
+    for court, eps in by_court:
+        known = sum(e["url"] in sizes for e in eps)
+        print(f"{court.id}: {len(eps)} episodes, {known} with a known size", file=sys.stderr)
     SIZES_FILE.write_text(json.dumps(sizes, indent=0, sort_keys=True) + "\n")
     return sizes
 

@@ -30,7 +30,7 @@ class Parsers(unittest.TestCase):
         eps = courts.parse_ca2("""<html><table class="ResultsTable"><tr>
             <td class="ResultsItemLeft"><a href="/audio/25-100.mp3">\ufeff25-100</a></td>
             <td class="ResultsItemRight"><b>Caption: </b>\ufeffSMITH V. ACME LLC<br>
-            <b>Date Argued: </b>\ufeff12/3/2026<br></td></tr></table></html>""")
+            <b>Date Argued: </b>\ufeff12-03-26</td></tr></table></html>""")
         self.assertEqual(brief(eps), [("25-100", "Smith v. Acme LLC", "2026-12-03",
                                        "https://ww3.ca2.uscourts.gov/audio/25-100.mp3")])
 
@@ -121,7 +121,7 @@ class Parsers(unittest.TestCase):
     def test_cafc(self):
         eps = courts.parse_cafc(b"""<rss xmlns:content="http://purl.org/rss/1.0/modules/content/">
             <channel><item><title>2025-1337: Ildico Inc. v. US</title><description>posted</description>
-            <content:encoded><![CDATA[<a href="https://www.cafc.uscourts.gov/oral-arguments/25-1337_06092026.mp3">mp3</a>]]></content:encoded>
+            <content:encoded><![CDATA[<a href="/oral-arguments/25-1337_06092026.mp3">mp3</a>]]></content:encoded>
             </item></channel></rss>""")
         self.assertEqual(brief(eps), [("2025-1337", "Ildico Inc. v. US", "2026-06-09",
                          "https://www.cafc.uscourts.gov/oral-arguments/25-1337_06092026.mp3")])
