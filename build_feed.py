@@ -1,181 +1,170 @@
 #!/usr/bin/env python3
-"""Build a podcast RSS feed of Ninth Circuit oral argument audio.
+"""Build podcast RSS feeds of federal appeals court oral argument audio.
 
-Source: the court's official daily public data export (see
-https://cdn.ca9.uscourts.gov/assets/Public-Data.pdf). The export lists every
-recorded argument with its case name, panel, location and the path of its MP3
-on the court's CDN. Episodes link straight to the court's MP3s, so no audio is
-re-hosted.
+One feed per court; courts.py knows where each court lists its recordings.
+Episodes link straight to the courts' own MP3s, so no audio is re-hosted.
 
-Standard library only. Usage:
-    FEED_BASE_URL=https://you.github.io/repo python3 build_feed.py
+Every episode is also saved in data/episodes/. That keeps 90 days of arguments
+for courts that only list the last few weeks, and keeps a feed online when its
+court's site is down or has changed.
+
+Usage:
+    FEED_BASE_URL=https://you.github.io/repo python3 build_feed.py [court ...]
 """
 import email.utils
-import gzip
 import html
 import json
 import os
 import sys
-import urllib.error
-import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 
-EXPORT_URL = "https://circ9-export-public.s3.us-west-2.amazonaws.com/media-{n}.gz"
-AUDIO_BASE = "https://cdn.ca9.uscourts.gov/datastore/media/"
-YOUTUBE_BASE = "https://www.youtube.com/watch?v="
-PACIFIC = ZoneInfo("America/Los_Angeles")
-USER_AGENT = "ca9-argument-podcast/1.0 (+personal podcast feed)"
+from courts import COURTS, fetch
 
 ROOT = Path(__file__).resolve().parent
 SITE = ROOT / "site"
 SIZES_FILE = ROOT / "data" / "sizes.json"
+EPISODES_DIR = ROOT / "data" / "episodes"
 
-BASE_URL = os.environ.get("FEED_BASE_URL", "https://example.github.io/ca9-podcast").rstrip("/")
-DAYS = int(os.environ.get("FEED_DAYS", "90"))          # how far back the feed reaches
-MAX_ITEMS = int(os.environ.get("FEED_MAX_ITEMS", "600"))
-MAX_HEAD_REQUESTS = int(os.environ.get("FEED_MAX_HEAD", "800"))
-
-
-def fetch(url, method="GET", timeout=60):
-    req = urllib.request.Request(url, method=method, headers={"User-Agent": USER_AGENT})
-    return urllib.request.urlopen(req, timeout=timeout)
+BASE_URL = os.environ.get("FEED_BASE_URL", "https://example.github.io/podcast").rstrip("/")
+DAYS = int(os.environ.get("FEED_DAYS", "90"))          # how far back the feeds reach
+MAX_ITEMS = int(os.environ.get("FEED_MAX_ITEMS", "600"))  # per feed
+MAX_HEAD_REQUESTS = int(os.environ.get("FEED_MAX_HEAD", "3000"))
+STALE_DAYS = 3        # report a court once it has been unreadable this long
+QUIET_DAYS = 14       # an empty listing is suspicious if the court sat this recently
 
 
-def load_export():
-    """Download media-1.gz, media-2.gz, ... until one is missing."""
-    rows = []
-    n = 1
-    while True:
-        try:
-            with fetch(EXPORT_URL.format(n=n), timeout=120) as r:
-                data = gzip.decompress(r.read()).decode("utf-8")
-        except urllib.error.HTTPError as e:
-            if e.code in (403, 404) and n > 1:
-                break
-            raise
-        for line in data.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            item = json.loads(line).get("Item", {})
-            # DynamoDB JSON: {"field": {"S": "value"}} -> {"field": "value"}
-            rows.append({k: next(iter(v.values())) for k, v in item.items()})
-        n += 1
-    print(f"export: {n - 1} files, {len(rows)} records", file=sys.stderr)
-    return rows
+def warn(msg):
+    # "::warning::" makes GitHub Actions show the line on the run's summary page.
+    print(("::warning::" if os.environ.get("GITHUB_ACTIONS") else "warning: ") + msg, file=sys.stderr)
 
 
-def clean(s):
-    return " ".join((s or "").split())
+# --- collecting episodes ---------------------------------------------------
+
+def load_saved(court):
+    f = EPISODES_DIR / f"{court.id}.json"
+    return json.loads(f.read_text()) if f.exists() else {"last_read": "", "episodes": []}
 
 
-def published_at(r):
-    created = clean(r.get("created_date"))
+def update_court(court, today):
+    """Read the court's listing and merge it into the saved episodes."""
+    cutoff = (today - timedelta(days=DAYS)).isoformat()
+    saved = load_saved(court)
+    old = {e["url"]: e for e in saved["episodes"]}
     try:
-        dt = datetime.strptime(created, "%Y-%m-%d %H:%M:%S").replace(tzinfo=PACIFIC)
-    except ValueError:
-        dt = datetime.strptime(r["hearing_date"], "%Y-%m-%d").replace(hour=17, tzinfo=PACIFIC)
-    return dt
+        found = court.fetch(cutoff, today.isoformat())
+        recent = (today - timedelta(days=QUIET_DAYS)).isoformat()
+        if not found and (court.complete or any(e["date"] >= recent for e in old.values())):
+            raise ValueError("the listing had no recordings; has the page changed?")
+    except Exception as e:  # one court's trouble must not take down the other feeds
+        warn(f"{court.id}: using saved episodes, could not read the court's site: {e!r}")
+    else:
+        merged = {} if court.complete else dict(old)
+        for e in found:
+            if e["url"] not in merged or not court.complete:
+                merged[e["url"]] = e
+        old = merged
+        saved["last_read"] = today.isoformat()
+    # A listed date in the future is a typo on the court's page; it would sit on top forever.
+    eps = [e for e in old.values() if cutoff <= e["date"] <= today.isoformat()]
+    eps.sort(key=lambda e: (published(court, e), e["docket"]), reverse=True)
+    saved["episodes"] = eps[:MAX_ITEMS]
+    EPISODES_DIR.mkdir(parents=True, exist_ok=True)
+    (EPISODES_DIR / f"{court.id}.json").write_text(
+        json.dumps(saved, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return saved
 
 
-def select_episodes(rows):
-    cutoff = (datetime.now(PACIFIC) - timedelta(days=DAYS)).strftime("%Y-%m-%d")
-    seen, eps = set(), []
-    for r in rows:
-        audio = clean(r.get("audio_file_name"))
-        if r.get("active", "1") != "1" or not audio.lower().endswith(".mp3"):
-            continue
-        if clean(r.get("hearing_date")) < cutoff or audio in seen:
-            continue
-        seen.add(audio)
-        r["_audio_url"] = AUDIO_BASE + audio.lstrip("/")
-        r["_published"] = published_at(r)
-        eps.append(r)
-    eps.sort(key=lambda r: (r["_published"], r.get("case_num", "")), reverse=True)
-    return eps[:MAX_ITEMS]
+def published(court, e):
+    if e["published"]:
+        return datetime.fromisoformat(e["published"])
+    # Courts mostly give only a date. Late afternoon, but never in the future:
+    # podcast apps hide episodes that aren't out yet.
+    day = datetime.strptime(e["date"], "%Y-%m-%d").replace(hour=17, tzinfo=ZoneInfo(court.tz))
+    if day > datetime.now(timezone.utc):
+        day = day.replace(hour=0)
+    return day
 
 
-def fill_sizes(eps):
+def fill_sizes(by_court):
     """Look up each MP3's byte size once (podcast apps like a real length) and cache it."""
     sizes = json.loads(SIZES_FILE.read_text()) if SIZES_FILE.exists() else {}
     budget = MAX_HEAD_REQUESTS
-    for r in eps:
-        url = r["_audio_url"]
-        if url not in sizes and budget > 0:
+    for court, eps in by_court:
+        failures = 0
+        for e in eps:
+            url = e["url"]
+            # Give up on a court for this run after a few failures in a row.
+            if url in sizes or budget <= 0 or failures >= 5:
+                continue
             budget -= 1
             try:
                 with fetch(url, method="HEAD", timeout=30) as resp:
                     length = int(resp.headers.get("Content-Length") or 0)
                 if length > 0:
                     sizes[url] = length
-            except Exception as e:  # leave uncached; retried on the next run
-                print(f"HEAD failed {url}: {e}", file=sys.stderr)
-        r["_size"] = sizes.get(url, 0)
-    keep = {r["_audio_url"] for r in eps}
+                failures = 0
+            except Exception as err:  # leave uncached; retried on the next run
+                failures += 1
+                print(f"HEAD failed {url}: {err}", file=sys.stderr)
+        known = sum(e["url"] in sizes for e in eps)
+        print(f"{court.id}: {len(eps)} episodes, {known} with a known size", file=sys.stderr)
+    keep = {e["url"] for _, eps in by_court for e in eps}
     sizes = {k: v for k, v in sizes.items() if k in keep}
-    SIZES_FILE.parent.mkdir(parents=True, exist_ok=True)
     SIZES_FILE.write_text(json.dumps(sizes, indent=0, sort_keys=True) + "\n")
+    return sizes
 
 
-def episode_xml(r):
-    name = clean(r.get("case_name")) or "Unnamed case"
-    num = clean(r.get("case_num"))
-    date = datetime.strptime(r["hearing_date"], "%Y-%m-%d")
-    date_txt = f"{date:%B} {date.day}, {date.year}"
-    loc = clean(r.get("hearing_location"))
-    room = clean(r.get("cr_display"))
-    panel = clean(r.get("case_panel"))
-    yt = clean(r.get("youtube_code"))
-    related = clean(r.get("associated_cases"))
+# --- writing the site ------------------------------------------------------
 
-    lines = [f"No. {num}", f"Argued {date_txt}" + (f" in {loc}" if loc else "")]
-    if room:
-        lines.append(room)
-    if panel:
-        lines.append(f"Panel: {panel}")
-    if related:
-        lines.append(f"Related cases: {related}")
-    summary = " · ".join(lines)
-    notes = "".join(f"<p>{html.escape(l)}</p>" for l in lines)
-    if yt:
-        notes += f'<p><a href="{YOUTUBE_BASE}{html.escape(yt)}">Watch the video</a></p>'
-    link = YOUTUBE_BASE + yt if yt else r["_audio_url"]
+def episode_xml(court, e, size):
+    name = e["name"] or "Unnamed case"
+    d = date.fromisoformat(e["date"])
+    when = f"{court.date_label} {d:%B} {d.day}, {d.year}"
+    if e.get("location"):
+        when += f" in {e['location']}"
+    lines = [f"No. {e['docket']}"] if e["docket"] else []
+    lines += [when, *e["notes"]]
+    notes = "".join(f"<p>{html.escape(line)}</p>" for line in lines)
+    if e["video"]:
+        notes += f'<p><a href="{html.escape(e["video"])}">Watch the video</a></p>'
+    title = f"{name} ({e['docket']})" if e["docket"] else name
 
     return f"""    <item>
-      <title>{escape(name)} ({escape(num)})</title>
+      <title>{escape(title)}</title>
       <description>{escape(notes)}</description>
-      <itunes:summary>{escape(summary)}</itunes:summary>
-      <link>{escape(link)}</link>
-      <guid isPermaLink="false">{escape(r["_audio_url"])}</guid>
-      <pubDate>{email.utils.format_datetime(r["_published"])}</pubDate>
-      <enclosure url="{escape(r["_audio_url"])}" length="{r["_size"]}" type="audio/mpeg"/>
+      <itunes:summary>{escape(" · ".join(lines))}</itunes:summary>
+      <link>{escape(e["video"] or e["url"])}</link>
+      <guid isPermaLink="false">{escape(e["url"])}</guid>
+      <pubDate>{email.utils.format_datetime(published(court, e))}</pubDate>
+      <enclosure url="{escape(e["url"], {'"': "&quot;"})}" length="{size}" type="audio/mpeg"/>
       <itunes:episodeType>full</itunes:episodeType>
       <itunes:explicit>false</itunes:explicit>
     </item>"""
 
 
-def build_feed(eps):
+def build_feed(court, eps, sizes):
     now = email.utils.format_datetime(datetime.now(timezone.utc))
-    items = "\n".join(episode_xml(r) for r in eps)
-    title = "Ninth Circuit Oral Arguments"
-    desc = ("Every recorded oral argument before the U.S. Court of Appeals for the Ninth Circuit, "
-            "updated daily from the court's public data. Unofficial; audio is served by the court.")
+    items = "\n".join(episode_xml(court, e, sizes.get(e["url"], 0)) for e in eps)
+    title = f"{court.name} Oral Arguments"
+    home = f"{BASE_URL}/{court.path}"
+    desc = (f"Oral arguments before the U.S. Court of Appeals for the {court.name}, "
+            "updated daily from the court's public recordings. Unofficial; audio is served by the court.")
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>{title}</title>
-    <link>{BASE_URL}/</link>
-    <atom:link href="{BASE_URL}/feed.xml" rel="self" type="application/rss+xml"/>
+    <link>{home}</link>
+    <atom:link href="{home}feed.xml" rel="self" type="application/rss+xml"/>
     <description>{escape(desc)}</description>
     <language>en-us</language>
     <lastBuildDate>{now}</lastBuildDate>
     <ttl>180</ttl>
-    <image><url>{BASE_URL}/cover.png</url><title>{title}</title><link>{BASE_URL}/</link></image>
-    <itunes:image href="{BASE_URL}/cover.png"/>
-    <itunes:author>U.S. Court of Appeals for the Ninth Circuit (unofficial feed)</itunes:author>
+    <image><url>{home}cover.png</url><title>{title}</title><link>{home}</link></image>
+    <itunes:image href="{home}cover.png"/>
+    <itunes:author>U.S. Court of Appeals for the {court.name} (unofficial feed)</itunes:author>
     <itunes:summary>{escape(desc)}</itunes:summary>
     <itunes:category text="Government"/>
     <itunes:explicit>false</itunes:explicit>
@@ -187,51 +176,78 @@ def build_feed(eps):
 """
 
 
-def build_index(eps):
-    feed = f"{BASE_URL}/feed.xml"
+def court_section(court, eps):
+    feed = f"{BASE_URL}/{court.path}feed.xml"
     host_path = feed.split("://", 1)[1]
-    rows = "\n".join(
-        f'<li><a href="{html.escape(r["_audio_url"])}">{html.escape(clean(r.get("case_name")))}</a> '
-        f'<small>{html.escape(r["hearing_date"])} · {html.escape(clean(r.get("hearing_location")))}</small></li>'
-        for r in eps[:50])
-    return f"""<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ninth Circuit Oral Arguments podcast</title>
-<link rel="alternate" type="application/rss+xml" title="Ninth Circuit Oral Arguments" href="{feed}">
-<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:2rem auto;padding:0 1rem}}
-img{{width:160px;border-radius:12px}} code{{word-break:break-all}} a.btn{{display:inline-block;margin:.25rem .5rem .25rem 0;padding:.5rem .9rem;border-radius:8px;background:#1f3b2d;color:#fff;text-decoration:none}}
-li{{margin:.4rem 0}} small{{color:#666}}</style></head>
-<body>
-<img src="cover.png" alt="">
-<h1>Ninth Circuit Oral Arguments</h1>
-<p>Unofficial podcast feed, rebuilt daily from the court's public data. {len(eps)} arguments from the last {DAYS} days.</p>
-<p>Feed URL: <code>{feed}</code></p>
+    latest = "\n".join(
+        f'<li><a href="{html.escape(e["url"])}">{html.escape(e["name"] or e["docket"])}</a> '
+        f'<small>{e["date"]}</small></li>' for e in eps[:10])
+    return f"""<section id="{court.id}">
+<img src="{court.path}cover.png" alt="" loading="lazy">
+<div><h2>{court.name}</h2>
+<p>{len(eps)} arguments, newest {eps[0]["date"]} · <a href="{html.escape(court.page)}">court's page</a></p>
 <p><a class="btn" href="podcast://{host_path}">Apple Podcasts</a>
 <a class="btn" href="overcast://x-callback-url/add?url={feed}">Overcast</a>
 <a class="btn" href="pktc://subscribe/{host_path}">Pocket Casts</a>
 <a class="btn" href="castro://subscribe/{host_path}">Castro</a></p>
-<h2>Latest</h2>
-<ul>
-{rows}
-</ul>
+<p><code>{feed}</code></p>
+<details><summary>Latest arguments</summary><ul>
+{latest}
+</ul></details></div>
+</section>"""
+
+
+def build_index(by_court):
+    alternates = "\n".join(
+        f'<link rel="alternate" type="application/rss+xml" title="{c.name} Oral Arguments" '
+        f'href="{BASE_URL}/{c.path}feed.xml">' for c, _ in by_court)
+    sections = "\n".join(court_section(c, eps) for c, eps in by_court)
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Federal appeals court oral argument podcasts</title>
+{alternates}
+<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem}}
+section{{display:flex;gap:1rem;padding:1.25rem 0;border-top:1px solid #ddd}} section>div{{min-width:0}}
+section img{{width:88px;height:88px;border-radius:10px;flex:none}} h2{{margin:0;font-size:1.25rem}} section p{{margin:.35rem 0}}
+code{{word-break:break-all;font-size:.85rem}} a.btn{{display:inline-block;margin:.2rem .35rem .2rem 0;padding:.4rem .75rem;border-radius:8px;background:#1f3b2d;color:#fff;text-decoration:none;font-size:.9rem}}
+li{{margin:.4rem 0}} small{{color:#666}} summary{{cursor:pointer}}</style></head>
+<body>
+<h1>Federal appeals court oral arguments</h1>
+<p>Unofficial podcast feeds, one per court, rebuilt daily from the courts' public recordings.
+Each covers the last {DAYS} days. Tap your podcast app to subscribe, or add a feed by URL.</p>
+{sections}
 </body></html>
 """
 
 
 def main():
-    eps = select_episodes(load_export())
-    if not eps:
-        sys.exit("no episodes found; refusing to publish an empty feed")
-    if os.environ.get("FEED_SKIP_SIZES") != "1":
-        fill_sizes(eps)
-    else:
-        for r in eps:
-            r["_size"] = 0
-    SITE.mkdir(exist_ok=True)
-    (SITE / "feed.xml").write_text(build_feed(eps), encoding="utf-8")
-    (SITE / "index.html").write_text(build_index(eps), encoding="utf-8")
-    print(f"wrote {len(eps)} episodes, newest {eps[0]['hearing_date']}", file=sys.stderr)
+    today = datetime.now(ZoneInfo("America/New_York")).date()
+    only = set(sys.argv[1:])
+    unknown = only - {c.id for c in COURTS}
+    if unknown:
+        sys.exit(f"unknown court: {', '.join(sorted(unknown))}")
+
+    by_court, stale = [], []
+    for court in COURTS:
+        saved = load_saved(court) if only and court.id not in only else update_court(court, today)
+        if saved["last_read"] < (today - timedelta(days=STALE_DAYS)).isoformat():
+            stale.append(court.id)
+        if saved["episodes"]:
+            by_court.append((court, saved["episodes"]))
+    if not by_court:
+        sys.exit("no episodes found; refusing to publish empty feeds")
+
+    sizes = {} if os.environ.get("FEED_SKIP_SIZES") == "1" else fill_sizes(by_court)
+    for court, eps in by_court:
+        folder = SITE / court.folder
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "feed.xml").write_text(build_feed(court, eps, sizes), encoding="utf-8")
+    (SITE / "index.html").write_text(build_index(by_court), encoding="utf-8")
+
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"stale={' '.join(stale)}\n")
 
 
 if __name__ == "__main__":
