@@ -1,5 +1,5 @@
 {
- "last_read": "2026-12-28",
+ "last_read": "2026-12-29",
  "episodes": [
   {
    "url": "https://cdn.ca9.uscourts.gov/datastore/media/2026/12/17/23-35142.mp3",
@@ -3938,58 +3938,6 @@
     "Panel: Lipez, TALLMAN, LEE"
    ],
    "video": "https://www.youtube.com/watch?v=EAfQvCKt9Gk",
-   "location": "San Francisco, CA"
-  },
-  {
-   "url": "https://cdn.ca9.uscourts.gov/datastore/media/2026/09/29/24-7246.mp3",
-   "name": "Union Gospel Mission of Yakima Washington v. Brown, et al.",
-   "docket": "24-7246",
-   "date": "2026-09-29",
-   "published": "2026-09-29T16:37:27-07:00",
-   "notes": [
-    "Courtroom 1, 3rd Floor Rm 338",
-    "Panel: MURGUIA, WARDLAW, GOULD, RAWLINSON, CHRISTEN, FRIEDLAND, BENNETT, COLLINS, VANDYKE, KOH, ALBA"
-   ],
-   "video": "https://www.youtube.com/watch?v=I9t_rk3dQJ0",
-   "location": "San Francisco, CA"
-  },
-  {
-   "url": "https://cdn.ca9.uscourts.gov/datastore/media/2026/09/29/24-3367.mp3",
-   "name": "Sedlik v. Von Drachenberg, et al.",
-   "docket": "24-3367",
-   "date": "2026-09-29",
-   "published": "2026-09-29T16:36:05-07:00",
-   "notes": [
-    "Courtroom 1, 3rd Floor Rm 338",
-    "Panel: MURGUIA, WARDLAW, CALLAHAN, CHRISTEN, NGUYEN, FRIEDLAND, BENNETT, NELSON, COLLINS, SUNG, TUNG"
-   ],
-   "video": "https://www.youtube.com/watch?v=C-Ssf1_FtFA",
-   "location": "San Francisco, CA"
-  },
-  {
-   "url": "https://cdn.ca9.uscourts.gov/datastore/media/2026/09/29/25-5867.mp3",
-   "name": "Singh v. Blanche",
-   "docket": "25-5867",
-   "date": "2026-09-29",
-   "published": "2026-09-29T15:30:09-07:00",
-   "notes": [
-    "Courtroom 3, 3rd Floor Rm 307",
-    "Panel: THOMAS, BYBEE, BRESS"
-   ],
-   "video": "https://www.youtube.com/watch?v=CrfKnSCY404",
-   "location": "San Francisco, CA"
-  },
-  {
-   "url": "https://cdn.ca9.uscourts.gov/datastore/media/2026/09/29/23-99006.mp3",
-   "name": "Cary Williams v. William Gittere",
-   "docket": "23-99006",
-   "date": "2026-09-29",
-   "published": "2026-09-29T15:28:22-07:00",
-   "notes": [
-    "Courtroom 3, 3rd Floor Rm 307",
-    "Panel: BERZON, BYBEE, OWENS"
-   ],
-   "video": "https://www.youtube.com/watch?v=OKxPE02Kjjs",
    "location": "San Francisco, CA"
   }
  ]
