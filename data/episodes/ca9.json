@@ -1,5 +1,5 @@
 {
- "last_read": "2026-12-29",
+ "last_read": "2026-12-30",
  "episodes": [
   {
    "url": "https://cdn.ca9.uscourts.gov/datastore/media/2026/12/17/23-35142.mp3",
@@ -3912,32 +3912,6 @@
     "Panel: TALLMAN, VANDYKE, TUNG"
    ],
    "video": "https://www.youtube.com/watch?v=J7p_kAp8REc",
-   "location": "San Francisco, CA"
-  },
-  {
-   "url": "https://cdn.ca9.uscourts.gov/datastore/media/2026/09/30/24-2643.mp3",
-   "name": "X Corp. v. Center for Countering Digital Hate, Inc., et al.",
-   "docket": "24-2643",
-   "date": "2026-09-30",
-   "published": "2026-10-01T10:42:41-07:00",
-   "notes": [
-    "Courtroom 1, 3rd Floor Rm 338",
-    "Panel: HURWITZ, MILLER, SUNG"
-   ],
-   "video": "https://www.youtube.com/watch?v=v5j6xyeM6fc",
-   "location": "San Francisco, CA"
-  },
-  {
-   "url": "https://cdn.ca9.uscourts.gov/datastore/media/2026/09/30/25-7587.mp3",
-   "name": "Richards v. County of San Bernardino, et al.",
-   "docket": "25-7587",
-   "date": "2026-09-30",
-   "published": "2026-10-01T08:23:28-07:00",
-   "notes": [
-    "Courtroom 3, 3rd Floor Rm 307",
-    "Panel: Lipez, TALLMAN, LEE"
-   ],
-   "video": "https://www.youtube.com/watch?v=EAfQvCKt9Gk",
    "location": "San Francisco, CA"
   }
  ]
